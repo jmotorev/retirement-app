@@ -35,6 +35,7 @@ def get_ttm_dividend_stats(ticker: str) -> dict:
     except Exception:
         return {"freq": 0, "ttm_total": 0.0, "low_ann": 0.0, "avg_ann": 0.0, "high_ann": 0.0}
 
+# --- Session State ---
 if "holdings" not in st.session_state:
     st.session_state.holdings = pd.DataFrame([
         {"Ticker": "VOO", "Shares": 100.0, "Cost Basis ($)": 45000.0, "Account": "Taxable", "ROC (%)": 0.0},
@@ -44,6 +45,7 @@ if "holdings" not in st.session_state:
 if "hypotheticals" not in st.session_state:
     st.session_state.hypotheticals = []
 
+# --- Sidebar Controls ---
 st.sidebar.header("1. Goal & Timeline")
 years = st.sidebar.slider("Years to Retirement", 1, 15, 5)
 goal_amount = st.sidebar.slider("Target Retirement Goal ($)", 250_000, 5_000_000, 1_500_000, 50_000, format="$%d")
@@ -93,14 +95,55 @@ if st.session_state.hypotheticals and st.sidebar.button("Clear Hypotheticals"):
     st.session_state.hypotheticals = []
     st.rerun()
 
+# --- Main Area: Holdings & Sandbox ---
 c1, c2 = st.columns([3, 2])
 with c1:
     st.subheader("Your Current Holdings")
+
+    with st.expander("Add or Update a Holding (iPad-Friendly)", expanded=True):
+        with st.form("holding_form", clear_on_submit=True):
+            f1, f2, f3 = st.columns(3)
+            n_ticker = f1.text_input("Ticker").upper().strip()
+            n_shares = f2.number_input("Shares", min_value=0.0, step=1.0, format="%.4f")
+            n_basis = f3.number_input("Cost Basis ($)", min_value=0.0, step=100.0, format="%.2f")
+
+            f4, f5 = st.columns(2)
+            n_acct = f4.selectbox("Account", ["Taxable", "Roth", "Traditional"])
+            n_roc = f5.number_input("ROC (%)", min_value=0.0, max_value=100.0, value=0.0, step=5.0)
+
+            if st.form_submit_button("Save Holding") and n_ticker:
+                df = st.session_state.holdings.copy()
+                ticker_col = df["Ticker"].astype(str).str.upper().str.strip() if "Ticker" in df.columns else pd.Series(dtype=str)
+                mask = ticker_col == n_ticker
+                new_row = {
+                    "Ticker": n_ticker,
+                    "Shares": float(n_shares),
+                    "Cost Basis ($)": float(n_basis),
+                    "Account": n_acct,
+                    "ROC (%)": float(n_roc),
+                }
+                if mask.any():
+                    for k, v in new_row.items():
+                        df.loc[mask, k] = v
+                else:
+                    df = pd.concat([df, pd.DataFrame([new_row])], ignore_index=True)
+                st.session_state.holdings = df
+                st.rerun()
+
     st.session_state.holdings = st.data_editor(
         st.session_state.holdings,
+        key="holdings_editor",
         num_rows="dynamic",
         use_container_width=True,
+        column_config={
+            "Ticker": st.column_config.TextColumn("Ticker"),
+            "Shares": st.column_config.NumberColumn("Shares", min_value=0.0, step=0.01),
+            "Cost Basis ($)": st.column_config.NumberColumn("Cost Basis ($)", min_value=0.0, step=1.0),
+            "Account": st.column_config.SelectboxColumn("Account", options=["Taxable", "Roth", "Traditional"]),
+            "ROC (%)": st.column_config.NumberColumn("ROC (%)", min_value=0.0, max_value=100.0, step=1.0),
+        },
     )
+
 with c2:
     st.subheader("Hypothetical Trades")
     if st.session_state.hypotheticals:
@@ -108,6 +151,7 @@ with c2:
     else:
         st.info("Use the sidebar to add hypothetical stocks.")
 
+# --- Combine Portfolio & Fetch Live Data ---
 combined = pd.concat([st.session_state.holdings, pd.DataFrame(st.session_state.hypotheticals)], ignore_index=True)
 positions = []
 for _, r in combined.iterrows():
@@ -136,6 +180,7 @@ if not positions:
     st.warning("Add at least one valid stock ticker to see projections.")
     st.stop()
 
+# --- Year-by-Year Simulation ---
 def run_sim(apply_crash: bool):
     sim_pos = [dict(p) for p in positions]
     cash = 0.0
@@ -190,6 +235,7 @@ norm_vals, norm_divs, norm_tax = run_sim(apply_crash=False)
 crash_vals, crash_divs, crash_tax = run_sim(apply_crash=True)
 years_x = list(range(years + 1))
 
+# --- Warning Banner ---
 if crash_vals[-1] < goal_amount:
     shortfall = goal_amount - crash_vals[-1]
     st.error(
@@ -202,12 +248,14 @@ else:
         f"you finish at **${crash_vals[-1]:,.0f}**, above your ${goal_amount:,.0f} goal."
     )
 
+# --- KPI Row ---
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Starting Portfolio", f"${norm_vals[0]:,.0f}")
 m2.metric(f"Projected (Year {years})", f"${norm_vals[-1]:,.0f}", f"${norm_vals[-1] - goal_amount:,.0f} vs goal")
 m3.metric(f"After -{int(crash_pct*100)}% Crash", f"${crash_vals[-1]:,.0f}", f"${crash_vals[-1] - norm_vals[-1]:,.0f}")
 m4.metric("Est. Annual Dividends (Now)", f"${norm_divs[0]:,.0f}/yr", f"Tax drag ({years}y): ${norm_tax:,.0f}")
 
+# --- Chart ---
 fig = go.Figure()
 fig.add_trace(go.Scatter(x=years_x, y=norm_vals, name="Baseline Growth", line=dict(width=3)))
 fig.add_trace(go.Scatter(
@@ -225,6 +273,7 @@ fig.update_layout(
 )
 st.plotly_chart(fig, use_container_width=True)
 
+# --- Dollar-Split Allocator ---
 st.divider()
 st.subheader("Dollar-Split Allocator")
 split_amt = st.number_input("Amount to Split ($)", value=float(monthly_contrib), step=100.0)
@@ -233,7 +282,12 @@ if "allocs" not in st.session_state:
         {"Ticker": "VOO", "Weight (%)": 60.0},
         {"Ticker": "SCHD", "Weight (%)": 40.0},
     ])
-st.session_state.allocs = st.data_editor(st.session_state.allocs, num_rows="dynamic", use_container_width=True)
+st.session_state.allocs = st.data_editor(
+    st.session_state.allocs,
+    key="allocs_editor",
+    num_rows="dynamic",
+    use_container_width=True,
+)
 tot_w = st.session_state.allocs["Weight (%)"].sum()
 if abs(tot_w - 100.0) > 0.01:
     st.warning(f"Weights total **{tot_w:.1f}%** — adjust to equal **100%**.")
