@@ -181,21 +181,24 @@ if not positions:
     st.stop()
 
 # --- Year-by-Year Simulation ---
-def run_sim(apply_crash: bool):
+def run_sim(apply_crash: bool, mode_override: str = None):
     sim_pos = [dict(p) for p in positions]
     cash = 0.0
     if apply_crash and crash_year == 0:
         for p in sim_pos:
             p["price"] *= (1 - crash_pct)
 
+    def get_div_ps(p):
+        return p[mode_override] if mode_override else p["div_per_sh"]
+
     vals = [sum(p["shares"] * p["price"] for p in sim_pos) + cash]
-    divs_yr = [sum(p["shares"] * p["div_per_sh"] for p in sim_pos)]
+    divs_yr = [sum(p["shares"] * get_div_ps(p) for p in sim_pos)]
     total_tax_paid = 0.0
 
     for y in range(1, years + 1):
         yr_div_total = 0.0
         for p in sim_pos:
-            gross_div = max(0.0, p["shares"] * p["div_per_sh"])
+            gross_div = max(0.0, p["shares"] * get_div_ps(p))
             yr_div_total += gross_div
             roc_amt = gross_div * p["roc_pct"]
             taxable_div = gross_div - roc_amt
@@ -233,6 +236,9 @@ def run_sim(apply_crash: bool):
 
 norm_vals, norm_divs, norm_tax = run_sim(apply_crash=False)
 crash_vals, crash_divs, crash_tax = run_sim(apply_crash=True)
+_, low_divs, _ = run_sim(apply_crash=False, mode_override="low_ann")
+_, avg_divs, _ = run_sim(apply_crash=False, mode_override="avg_ann")
+_, high_divs, _ = run_sim(apply_crash=False, mode_override="high_ann")
 years_x = list(range(years + 1))
 
 # --- Warning Banner ---
@@ -253,9 +259,9 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric("Starting Portfolio", f"${norm_vals[0]:,.0f}")
 m2.metric(f"Projected (Year {years})", f"${norm_vals[-1]:,.0f}", f"${norm_vals[-1] - goal_amount:,.0f} vs goal")
 m3.metric(f"After -{int(crash_pct*100)}% Crash", f"${crash_vals[-1]:,.0f}", f"${crash_vals[-1] - norm_vals[-1]:,.0f}")
-m4.metric("Est. Annual Dividends (Now)", f"${norm_divs[0]:,.0f}/yr", f"Tax drag ({years}y): ${norm_tax:,.0f}")
+m4.metric("Est. Monthly Income (Now)", f"${norm_divs[0]/12:,.0f}/mo", f"${norm_divs[0]:,.0f}/yr | Tax ({years}y): ${norm_tax:,.0f}")
 
-# --- Chart ---
+# --- Portfolio Value Chart ---
 fig = go.Figure()
 fig.add_trace(go.Scatter(x=years_x, y=norm_vals, name="Baseline Growth", line=dict(width=3)))
 fig.add_trace(go.Scatter(
@@ -272,6 +278,32 @@ fig.update_layout(
     template="plotly_white",
 )
 st.plotly_chart(fig, use_container_width=True)
+
+# --- Monthly Income Chart (Low / Avg / High) ---
+fig_inc = go.Figure()
+fig_inc.add_trace(go.Scatter(
+    x=years_x, y=[d / 12 for d in low_divs],
+    name="Lowest Payout (Monthly)",
+    line=dict(width=2.5, dash="dot", color="orange"),
+))
+fig_inc.add_trace(go.Scatter(
+    x=years_x, y=[d / 12 for d in avg_divs],
+    name="12-Mo Average (Monthly)",
+    line=dict(width=3, color="#1f77b4"),
+))
+fig_inc.add_trace(go.Scatter(
+    x=years_x, y=[d / 12 for d in high_divs],
+    name="Highest Payout (Monthly)",
+    line=dict(width=2.5, dash="dash", color="green"),
+))
+fig_inc.update_layout(
+    title="Projected Monthly Dividend Income (Low vs. Avg vs. High)",
+    xaxis_title="Years From Today",
+    yaxis_title="Est. Monthly Income ($/mo)",
+    hovermode="x unified",
+    template="plotly_white",
+)
+st.plotly_chart(fig_inc, use_container_width=True)
 
 # --- Dollar-Split Allocator ---
 st.divider()
